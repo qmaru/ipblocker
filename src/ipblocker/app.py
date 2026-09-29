@@ -1,16 +1,16 @@
 import argparse
-import datetime
 import ipaddress
 import itertools
 import os
 import re
 import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import polars as pl
 
-import ipblocker.config as config
+from ipblocker import config
 
 NGINX_ACCESS_LOG = config.NGINX_LOG_HOME / "access.log"
 BLOCKED_IPS_FILE = config.OUTPUT_DIR / "blocked_ips.txt"
@@ -134,6 +134,10 @@ class AutoBlockIP:
 
             f.write(self._build_nft_commands("add", ipset))
 
+    def _load_extra_tables(self):
+        for table in config.EXTRA_TABLES:
+            subprocess.run(["nft", "-f", str(table)], check=True)
+
     def _run_nft_command(self, action: str, ipset: list[str]) -> bool:
         if not ipset:
             return True
@@ -226,7 +230,8 @@ class AutoBlockIP:
 
     def _log_recorder(self, total_count: int, new_count: int):
         """记录封禁统计日志"""
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        tz = timezone(timedelta(hours=8))
+        now = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
         with config.STAT_LOG_FILE.open("a", encoding="utf-8") as f:
             f.write(f"{now} -> 总数:{total_count} 新增:{new_count}\n")
 
@@ -253,7 +258,7 @@ class AutoBlockIP:
         # 收集所有需要封禁的 IP
         all_ips.update(before_set)
 
-        new_ips = sorted(list(all_ips - before_set))
+        new_ips = sorted(all_ips - before_set)
         if new_ips:
             after_count = len(all_ips)
             new_count = len(new_ips)
@@ -262,6 +267,7 @@ class AutoBlockIP:
             self._write_nft_file(list(all_ips), self.nft_output_file)
 
             if not dry_run:
+                self._load_extra_tables()
                 self._apply_nft_rules(new_ips)
                 self._log_recorder(after_count, new_count)
             print(f"Blocked IPs: {after_count}, New: {new_count}")
