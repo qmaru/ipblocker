@@ -1,10 +1,10 @@
 [project]
 name = "ipblocker"
-version = "0.0.6"
+version = "0.0.7"
 description = "Block ip from nginx access log automatically"
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = ["polars>=1.34.0"]
+dependencies = ["polars>=2.2.0"]
 
 [project.urls]
 "Source" = "https://github.com/qmaru/ipblocker.git"
@@ -13,6 +13,21 @@ dependencies = ["polars>=1.34.0"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.ruff]
+line-length = 100
+exclude = ["src/qmeta/extra/v1"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.ty.rules]
+import-not-found = "error"
+invalid-assignment = "error"
+possibly-unresolved-reference = "warn"
+unused-ignore-comment = "warn"
+deprecated = "error"
+
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"
 
@@ -20,7 +35,10 @@ asyncio_default_fixture_loop_scope = "function"
 modules = ["ipblocker"]
 
 [dependency-groups]
-dev = ["ruff>=0.16.9"]
+dev = [
+    "ruff>=0.16.9",
+    "ty>=1.5.0",
+]
 
 [project.scripts]
 ipblocker = "ipblocker.app:main"
