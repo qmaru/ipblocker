@@ -8,14 +8,25 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import polars as pl
-
 from ipblocker import config
 
 NGINX_ACCESS_LOG = config.NGINX_LOG_HOME / "access.log"
 BLOCKED_IPS_FILE = config.OUTPUT_DIR / "blocked_ips.txt"
 NFT_OUTPUT_FILE = config.OUTPUT_DIR / "blocked_ips.nft"
 NFT_BATCH_SIZE = 1000
+LOG_PATTERN = re.compile(
+    r"(?P<ip>\d+\.\d+\.\d+\.\d+)"
+    r" - .*? "
+    r"\[.*?\] "
+    r'".*?" '
+    r'"(?P<host>.*?)" '
+    r"(?P<status>[0-9]+) "
+    r"\d+ "
+    r'".*?" '
+    r'".*?" '
+    r'"(?P<user_agent>.*?)" '
+    r'".*?"'
+)
 
 
 class AutoBlockIP:
@@ -24,20 +35,6 @@ class AutoBlockIP:
         self.nft_output_file = NFT_OUTPUT_FILE
         self.whitelist_ip_file = config.WHITELIST_IPS
         self.whitelist_host_file = config.WHITELIST_HOSTS
-
-        self.LOG_PATTERN = (
-            r"(\d+\.\d+\.\d+\.\d+)"
-            r" - (.*?) "
-            r"\[(.*?)\] "
-            r'"(.*?)" '
-            r'"(.*?)" '
-            r"(\d+) "
-            r"(\d+) "
-            r'"(.*?)" '
-            r'"(.*?)" '
-            r'"(.*?)" '
-            r'"(.*?)"'
-        )
 
         self.init()
 
@@ -159,74 +156,24 @@ class AutoBlockIP:
 
         return True
 
-    def _filter_whitelisted_ips(self, ips: list[str]) -> list[str]:
-        """过滤白名单 IP"""
+    def _filter_whitelisted_ips(self, ips: set[str]) -> set[str]:
         if not self.whitelist_cidrs:
             return ips
-        return [ip for ip in ips if not self._is_ip_whitelisted(ip, self.whitelist_cidrs)]
+        return {ip for ip in ips if not self._is_ip_whitelisted(ip, self.whitelist_cidrs)}
 
-    def _build_dataframe(self, logs: list[tuple[str, ...]]) -> pl.DataFrame:
-        """将日志列表转换为 Polars DataFrame"""
-        columns = [
-            "ip",
-            "remote_user",
-            "time",
-            "request",
-            "host",
-            "status",
-            "size",
-            "referrer",
-            "request_time",
-            "user_agent",
-            "x_forwarded_for",
-        ]
-
-        df = pl.DataFrame(logs, schema=columns, orient="row")
-        df = df.with_columns(
-            [
-                pl.col("time").str.to_datetime(format="%d/%b/%Y:%H:%M:%S %z"),
-                pl.col("status").cast(pl.Int64),
-                pl.col("size").cast(pl.Int64),
-                pl.col("request_time").cast(pl.Float64),
-            ]
-        )
-
-        return df
-
-    def _parse_log_batch(self, log_path: Path, batch_size: int = 10000):
-        """逐批解析日志文件"""
-        batch = []
-        with open(log_path, "r") as f:
-            for line in f:
-                m = re.match(self.LOG_PATTERN, line)
-                if m:
-                    batch.append(m.groups())
-                if len(batch) >= batch_size:
-                    yield batch
-                    batch = []
-            if batch:
-                yield batch
-
-    def _get_blocked_ips(self, df: pl.DataFrame) -> list[str]:
-        """从 dataFrame 中提取需要封禁的 IP"""
-        if df.is_empty():
-            return []
-
-        host_whitelist_mask = pl.col("host").map_elements(
-            self._is_host_whitelisted,
-            return_dtype=pl.Boolean,
-        )
-        condition1 = pl.col("user_agent") == "-"
-        condition2 = pl.col("status") == 444
-
-        filtered_df = df.filter(~host_whitelist_mask & (condition1 | condition2))
-        return filtered_df["ip"].unique().to_list()
-
-    def _process_log_batch(self, logs: list[tuple[str, ...]]) -> list[str]:
-        """处理单批日志，返回需要封禁的 IP"""
-        df = self._build_dataframe(logs)
-        ips = self._get_blocked_ips(df)
-        return self._filter_whitelisted_ips(ips)
+    def _scan_blocked_ips(self, log_path: Path) -> set[str]:
+        candidates: set[str] = set()
+        with log_path.open() as log:
+            for line in log:
+                match = LOG_PATTERN.match(line)
+                if not match:
+                    continue
+                ip, host, status, user_agent = match.groups()
+                if ip in candidates or (user_agent != "-" and status.lstrip("0") != "444"):
+                    continue
+                if not self._is_host_whitelisted(host):
+                    candidates.add(ip)
+        return self._filter_whitelisted_ips(candidates)
 
     def _log_recorder(self, total_count: int, new_count: int):
         """记录封禁统计日志"""
@@ -249,13 +196,7 @@ class AutoBlockIP:
         # 读取现有的封禁 IP
         before_set = self._read_ips_txt(self.blocked_ips_file)
 
-        all_ips = set()
-        # 逐批处理日志文件
-        for logs_batch in self._parse_log_batch(NGINX_ACCESS_LOG):
-            blocked_ips = self._process_log_batch(logs_batch)
-            all_ips.update(blocked_ips)
-
-        # 收集所有需要封禁的 IP
+        all_ips = self._scan_blocked_ips(NGINX_ACCESS_LOG)
         all_ips.update(before_set)
 
         new_ips = sorted(all_ips - before_set)
@@ -295,7 +236,7 @@ class AutoBlockIP:
         original_count = len(blocked_ips)
 
         # 过滤掉白名单中的 IP
-        filtered_ips = set(self._filter_whitelisted_ips(list(blocked_ips)))
+        filtered_ips = self._filter_whitelisted_ips(blocked_ips)
 
         # 保存清理后的 IP 列表
         self._write_ips_txt(filtered_ips, self.blocked_ips_file)

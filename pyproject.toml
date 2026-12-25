@@ -1,10 +1,10 @@
 [project]
 name = "ipblocker"
-version = "0.0.7"
+version = "0.1.0"
 description = "Block ip from nginx access log automatically"
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = ["polars>=2.2.0"]
+dependencies = []
 
 [project.urls]
 "Source" = "https://github.com/qmaru/ipblocker.git"
@@ -15,7 +15,6 @@ build-backend = "hatchling.build"
 
 [tool.ruff]
 line-length = 100
-exclude = ["src/qmeta/extra/v1"]
 
 [tool.ruff.format]
 quote-style = "double"
